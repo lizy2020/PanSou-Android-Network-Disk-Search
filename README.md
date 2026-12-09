@@ -22,7 +22,7 @@
 
 **v4.4**（versionCode 34）· 包名 `com.maomao.pansou` · 仅 arm64 · minSdk 21 / targetSdk 35
 
-预编译 APK 位于 [`releases/pansou-android-v4.3.apk`](releases/pansou-android-v4.3.apk)，也可在 GitHub Releases 页下载。
+预编译 APK 位于 [`releases/pansou-android-v4.4.apk`](releases/pansou-android-v4.4.apk)，也可在 GitHub Releases 页下载。
 
 ## 更新日志
 
