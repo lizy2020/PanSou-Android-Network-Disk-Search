@@ -34,8 +34,8 @@ echo "==> 3/8 链接资源 / 清单 / assets"
   -A "$APP/assets" \
   --min-sdk-version 21 \
   --target-sdk-version 35 \
-  --version-code 33 \
-  --version-name "4.3" \
+  --version-code 34 \
+  --version-name "4.4" \
   "$OUT/res.zip"
 
 echo "==> 4/8 编译 Java"

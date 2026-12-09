@@ -43,7 +43,8 @@ final class Prefs {
             "pansou_plugins",
             "pansou_channels",
             "pansou_custom_channels",
-            "pansou_export_settings"
+            "pansou_export_settings",
+            "pansou_search_history"
     };
 
     private static final String CFG_PREFIX = "cfg_";

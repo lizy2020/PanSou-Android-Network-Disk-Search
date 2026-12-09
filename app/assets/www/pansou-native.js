@@ -429,8 +429,15 @@
     var w = window.innerWidth || ROOT.clientWidth || 0;
     var h = window.innerHeight || ROOT.clientHeight || 0;
     if (!w || !h) return;
-    // 宽度没变 = 只是键盘把高度压小了，保持原尺寸（不缩放、不重新裁切）
-    if (baseW && w === baseW) return;
+    if (baseW && w === baseW) {
+      // 宽度没变 = 键盘在收放。高度变小是键盘弹起，保持原尺寸（不缩放、不重新裁切）；
+      // 但高度变大必须跟上：若壁纸是在键盘弹起时首次套用的，baseH 记的是被压小的
+      // 高度，键盘收起后不长回来，壁纸下方就会露出一大块黑色，只能重启才正常。
+      if (h <= baseH) return;
+      baseH = h;
+      el.style.height = h + 'px';
+      return;
+    }
     baseW = w;
     baseH = h;
     el.style.width = w + 'px';
@@ -1479,4 +1486,309 @@
     var mo = new MutationObserver(ensureCss);
     mo.observe(document.documentElement, { childList: true, subtree: true });
   } catch (e) {}
+})();
+
+/* ==================================================================
+ * 搜索历史。
+ *
+ * 前端是压缩 Vue bundle，没有历史记录；这里在注入层补上：
+ *   - 记录：点纸飞机按钮或在搜索框回车时，把关键词存下来（去重、最新在前、上限 20 条）
+ *   - 存储：localStorage 的 pansou_search_history，并已加入 Prefs.CFG_KEYS，
+ *     走原生备份，端口变化 / 清缓存后重启不丢
+ *   - 展示：搜索页表单下方一排胶囊标签，点一下填回搜索框并直接搜索；
+ *     每条可单独删，右上角可清空。发起搜索后自动收起（结果页要清爽），
+ *     再次点进搜索框时重新出现。
+ * ================================================================== */
+(function () {
+  var KEY = 'pansou_search_history';
+  var MAX = 20;
+  var BOX_ID = 'pansou-history-box';
+  var CSS_ID = 'pansou-history-css';
+  var expanded = true;      // 搜索后收起，聚焦搜索框时展开
+  var lastSig = '';         // 上次渲染的签名，避免 MutationObserver 里反复重建
+  var syncing = false;
+
+  function log(m) {
+    try { console.log('[PansouHistory] ' + m); } catch (e) {}
+  }
+
+  function load() {
+    try {
+      var raw = window.localStorage.getItem(KEY);
+      var a = raw ? JSON.parse(raw) : [];
+      if (Object.prototype.toString.call(a) !== '[object Array]') return [];
+      var out = [];
+      for (var i = 0; i < a.length; i++) {
+        if (typeof a[i] === 'string' && a[i].trim()) out.push(a[i]);
+      }
+      return out.slice(0, MAX);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function save(list) {
+    try {
+      // 走第一段脚本接管过的 setItem，顺手同步回原生备份
+      window.localStorage.setItem(KEY, JSON.stringify(list));
+    } catch (e) {
+      log('保存失败: ' + e);
+    }
+  }
+
+  function record(kw) {
+    kw = String(kw || '').trim();
+    if (!kw) return;
+    var list = load();
+    var out = [kw];
+    for (var i = 0; i < list.length && out.length < MAX; i++) {
+      if (list[i] !== kw) out.push(list[i]);
+    }
+    save(out);
+    expanded = false; // 已经开始搜了，历史收起，别占结果页
+    lastSig = '';
+    sync();
+    log('记录 ' + kw + '，共 ' + out.length + ' 条');
+  }
+
+  function isSearchInput(el) {
+    if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;
+    var ph = String(el.getAttribute('placeholder') || '');
+    return ph.indexOf('搜索资源') >= 0 || ph.indexOf('关键词') >= 0;
+  }
+
+  function findSearchInput() {
+    var page = document.querySelector('.search-page');
+    if (!page) return null;
+    var inputs = page.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {
+      if (isSearchInput(inputs[i])) return inputs[i];
+    }
+    return null;
+  }
+
+  /* 点历史标签：填回搜索框并直接发起搜索 */
+  function searchAgain(kw) {
+    var input = findSearchInput();
+    if (!input) return;
+    input.value = kw;
+    // Vue 的 v-model 监听 input 事件，不派发的话前端状态还是空的、按钮仍是禁用
+    try {
+      var ev = document.createEvent('Event');
+      ev.initEvent('input', true, true);
+      input.dispatchEvent(ev);
+    } catch (e) {}
+    record(kw); // 挪到最前面，并收起历史
+    setTimeout(function () {
+      var btn = input.nextElementSibling;
+      if (btn && String(btn.tagName || '').toUpperCase() === 'BUTTON' && !btn.disabled) {
+        btn.click();
+      } else {
+        // 按钮还在禁用（上一轮搜索的 2 秒锁定期），只填词不强搜
+        log('搜索按钮不可用，仅填入关键词');
+        try { input.focus(); } catch (e) {}
+      }
+    }, 60);
+  }
+
+  function ensureCss() {
+    if (document.getElementById(CSS_ID)) return;
+    var s = document.createElement('style');
+    s.id = CSS_ID;
+    s.textContent = [
+      '#' + BOX_ID + '{margin:14px 0 8px;padding:0 4px;clear:both;}',
+      '#' + BOX_ID + ' .ph-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}',
+      '#' + BOX_ID + ' .ph-title{font-size:12px;color:var(--wp-ink-dim,#6b7280);',
+      'text-shadow:var(--wp-ink-shadow,0 0 0 transparent);}',
+      '#' + BOX_ID + ' .ph-clear{font-size:12px;color:var(--wp-ink-dim,#6b7280);background:none;',
+      'border:none;padding:2px 4px;cursor:pointer;-webkit-tap-highlight-color:transparent;}',
+      '#' + BOX_ID + ' .ph-chips{display:flex;flex-wrap:wrap;gap:8px;}',
+      '#' + BOX_ID + ' .ph-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;',
+      'padding:5px 6px 5px 12px;border-radius:999px;font-size:13px;line-height:1.4;color:#1f2937;',
+      'background:rgba(255,255,255,.62);border:1px solid rgba(15,23,42,.10);cursor:pointer;',
+      '-webkit-tap-highlight-color:transparent;}',
+      '#' + BOX_ID + ' .ph-chip:active{background:rgba(255,255,255,.9);}',
+      '#' + BOX_ID + ' .ph-kw{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px;}',
+      '#' + BOX_ID + ' .ph-del{flex:0 0 auto;width:18px;height:18px;border-radius:50%;border:none;',
+      'background:rgba(15,23,42,.08);color:#6b7280;font-size:12px;line-height:18px;text-align:center;',
+      'padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent;}'
+    ].join('');
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  function buildBox(list) {
+    var box = document.createElement('div');
+    box.id = BOX_ID;
+
+    var head = document.createElement('div');
+    head.className = 'ph-head';
+    var title = document.createElement('span');
+    title.className = 'ph-title';
+    title.textContent = '搜索历史';
+    var clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'ph-clear';
+    clear.textContent = '清空';
+    clear.addEventListener('click', function () {
+      save([]);
+      lastSig = '';
+      sync();
+      log('已清空');
+    });
+    head.appendChild(title);
+    head.appendChild(clear);
+    box.appendChild(head);
+
+    var chips = document.createElement('div');
+    chips.className = 'ph-chips';
+    for (var i = 0; i < list.length; i++) {
+      (function (kw) {
+        var chip = document.createElement('span');
+        chip.className = 'ph-chip';
+        var label = document.createElement('span');
+        label.className = 'ph-kw';
+        label.textContent = kw;
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'ph-del';
+        del.textContent = '×';
+        del.setAttribute('aria-label', '删除历史 ' + kw);
+        del.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var cur = load();
+          var out = [];
+          for (var j = 0; j < cur.length; j++) {
+            if (cur[j] !== kw) out.push(cur[j]);
+          }
+          save(out);
+          lastSig = '';
+          sync();
+        });
+        chip.appendChild(label);
+        chip.appendChild(del);
+        chip.addEventListener('click', function () { searchAgain(kw); });
+        chips.appendChild(chip);
+      })(list[i]);
+    }
+    box.appendChild(chips);
+    return box;
+  }
+
+  function sync() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      ensureCss();
+      var page = document.querySelector('.search-page');
+      var box = document.getElementById(BOX_ID);
+      var list = expanded ? load() : [];
+      if (!page || list.length === 0) {
+        if (box && box.parentNode) box.parentNode.removeChild(box);
+        lastSig = '';
+        return;
+      }
+      var sig = list.join('\n');
+      // 更新提示（#pansou-update-tip）也插在搜索表单下方，两者会挤在一起。
+      // 历史固定排在更新提示下面，并留出间距；顺序不对时强制重排。
+      var tip = document.getElementById('pansou-update-tip');
+      var tipInPage = tip && tip.parentNode === page;
+      var boxBeforeTip = box && tipInPage &&
+        (box.compareDocumentPosition(tip) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (box && box.parentNode === page && sig === lastSig && !boxBeforeTip) return;
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+      var form = page.querySelector('.search-form-block');
+      var after = tipInPage ? tip : form;
+      var anchor = after && after.nextElementSibling;
+      if (anchor && anchor.parentNode === page) {
+        page.insertBefore(buildBox(list), anchor);
+      } else {
+        page.appendChild(buildBox(list));
+      }
+      lastSig = sig;
+    } catch (e) {
+      log('同步失败: ' + e);
+    } finally {
+      syncing = false;
+    }
+  }
+
+  /* 记录入口一：点纸飞机按钮（搜索框的紧邻兄弟 button） */
+  document.addEventListener('click', function (e) {
+    if (!e.target) return;
+    var el = e.target;
+    while (el && el !== document) {
+      if (String(el.tagName || '').toUpperCase() === 'BUTTON') {
+        var prev = el.previousElementSibling;
+        if (isSearchInput(prev)) { record(prev.value); return; }
+        if (isSearchInput(el.nextElementSibling)) {
+          record(el.nextElementSibling.value);
+          return;
+        }
+      }
+      el = el.parentNode;
+    }
+  }, true);
+
+  /* 记录入口二：搜索框里回车 */
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.keyCode !== 13) return;
+    if (isSearchInput(e.target)) record(e.target.value);
+  }, true);
+
+  /* 再次点进搜索框时把历史展开回来 */
+  document.addEventListener('focusin', function (e) {
+    if (isSearchInput(e.target) && !expanded) {
+      expanded = true;
+      lastSig = '';
+      sync();
+    }
+  }, true);
+
+  /* Vue 反复重建 DOM，盯着把历史框补回去 */
+  try {
+    var mo = new MutationObserver(function () { sync(); });
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+  } catch (e) {
+    setInterval(sync, 2000);
+  }
+  sync();
+})();
+
+/* ==================================================================
+ * 页脚链接：上游前端写死的是「美漫资源共建」→ dm.xueximeng.com。
+ * 这是安卓版自己的项目页入口，改成「介绍」并指向本项目仓库。
+ * 前端是压缩 bundle 不改它，在注入层盯着 DOM 改，Vue 重建后自动补。
+ * ================================================================== */
+(function () {
+  var REPO = 'https://github.com/lizy2020/PanSou-Android-Network-Disk-Search';
+
+  function fixFooter() {
+    try {
+      var links = document.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        var a = links[i];
+        var text = (a.textContent || '').trim();
+        // 「实时监控」是上游的 /report.html，安卓版用不上，直接摘掉
+        if (text === '实时监控' || /\/report\.html($|\?)/.test(a.href)) {
+          if (a.parentNode) a.parentNode.removeChild(a);
+          continue;
+        }
+        if (text === '美漫资源共建' || a.href.indexOf('dm.xueximeng.com') !== -1) {
+          if (text !== '介绍') a.textContent = '介绍';
+          if (a.href !== REPO) a.href = REPO;
+          // 去掉 target=_blank：WebView 没开多窗口，_blank 可能点了没反应；
+          // 同窗口导航会被原生 routeUrl 拦下，外链交给系统浏览器打开。
+          if (a.hasAttribute('target')) a.removeAttribute('target');
+        }
+      }
+    } catch (e) {}
+  }
+
+  try {
+    var mo = new MutationObserver(fixFooter);
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+  } catch (e) {
+    setInterval(fixFooter, 2000);
+  }
+  fixFooter();
 })();
